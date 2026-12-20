@@ -14,12 +14,18 @@ logging.basicConfig(
 )
 
 SCAN_INTERVAL = 60
+MANAGE_INTERVAL = 10
+
 INITIAL_BALANCE = 20.0
 MAX_POSITIONS = 3
 POSITION_SIZE = 0.10
+
 STOP_LOSS = 0.015
 TAKE_PROFIT = 0.03
+
 FEE_RATE = 0.0005
+MAX_SPREAD = 0.005
+MIN_VOLUME_RATIO = 0.8
 
 STATE_FILE = os.getenv("BOT_STATE_FILE", "bot_state.json")
 
@@ -27,6 +33,14 @@ balance = INITIAL_BALANCE
 realized_net = 0.0
 positions = {}
 trades = []
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def fmt(value):
+    return f"{value:.12g}"
 
 
 def save_state():
@@ -38,20 +52,19 @@ def save_state():
         "initial_balance": INITIAL_BALANCE
     }
 
-    temp_file = STATE_FILE + ".tmp"
+    temp = STATE_FILE + ".tmp"
 
-    with open(temp_file, "w") as file:
+    with open(temp, "w") as file:
         json.dump(state, file, indent=2)
 
-    os.replace(temp_file, STATE_FILE)
+    os.replace(temp, STATE_FILE)
 
 
 def load_state():
     global balance, realized_net, positions, trades
 
     if not os.path.exists(STATE_FILE):
-        logging.info("NU EXISTA ISTORIC VECHI. SOLD INITIAL: %.2f USD",
-                     INITIAL_BALANCE)
+        logging.info("ISTORIC NOU | SOLD: %.2f USD", INITIAL_BALANCE)
         return
 
     try:
@@ -63,21 +76,13 @@ def load_state():
         positions = state.get("positions", {})
         trades = state.get("trades", [])
 
-        logging.info("STARE RESTAURATA DIN FISIER")
-        logging.info("POZITII RESTAURATE: %s", len(positions))
-        logging.info("TRANZACTII IN ISTORIC: %s", len(trades))
+        logging.info("ISTORIC RESTAURAT")
+        logging.info("POZITII: %s", len(positions))
+        logging.info("TRANZACTII: %s", len(trades))
 
     except Exception as error:
-        logging.error("NU POT CITI ISTORICUL: %s", error)
-        logging.error("PORNIRE CU SOLD INITIAL")
-        balance = INITIAL_BALANCE
-        realized_net = 0.0
-        positions = {}
-        trades = []
-
-
-def fmt(value):
-    return f"{value:.12g}"
+        logging.error("EROARE CITIRE ISTORIC: %s", error)
+        raise
 
 
 def ema(values, period):
@@ -108,6 +113,30 @@ def calculate_rsi(values, period=14):
     return 100 - (100 / (1 + avg_gain / avg_loss))
 
 
+def get_quote(exchange, symbol):
+    ticker = exchange.fetch_ticker(symbol)
+
+    bid = ticker.get("bid")
+    ask = ticker.get("ask")
+    last = ticker.get("last")
+
+    if not bid or not ask or bid <= 0 or ask <= 0:
+        return None
+
+    if ask < bid:
+        return None
+
+    mid = (bid + ask) / 2
+    spread = (ask - bid) / mid
+
+    return {
+        "bid": bid,
+        "ask": ask,
+        "last": last,
+        "spread": spread
+    }
+
+
 def get_signal(exchange, symbol):
     candles = exchange.fetch_ohlcv(
         symbol,
@@ -121,14 +150,12 @@ def get_signal(exchange, symbol):
     closes = [c[4] for c in candles[:-1]]
     volumes = [c[5] for c in candles[:-1]]
 
-    if len(closes) < 30:
-        return None
-
     fast = ema(closes[-30:], 9)
     slow = ema(closes[-30:], 21)
     rsi = calculate_rsi(closes)
 
     avg_volume = mean(volumes[-21:-1])
+
     volume_ratio = (
         volumes[-1] / avg_volume
         if avg_volume > 0 else 0
@@ -136,9 +163,18 @@ def get_signal(exchange, symbol):
 
     signal = "WAIT"
 
-    if fast > slow and 50 <= rsi <= 68 and volume_ratio >= 0.8:
+    if (
+        fast > slow
+        and 50 <= rsi <= 68
+        and volume_ratio >= MIN_VOLUME_RATIO
+    ):
         signal = "BUY"
-    elif fast < slow and rsi >= 45:
+
+    elif (
+        fast < slow
+        and rsi >= 45
+        and volume_ratio >= MIN_VOLUME_RATIO
+    ):
         signal = "SELL"
 
     return {
@@ -148,6 +184,13 @@ def get_signal(exchange, symbol):
     }
 
 
+def get_exit_price(position, quote):
+    if position["side"] == "BUY":
+        return quote["bid"]
+
+    return quote["ask"]
+
+
 def calculate_gross(position, price):
     if position["side"] == "BUY":
         return (price - position["entry"]) * position["quantity"]
@@ -155,30 +198,59 @@ def calculate_gross(position, price):
     return (position["entry"] - price) * position["quantity"]
 
 
-def unrealized_pnl(position, price):
+def calculate_unrealized(position, price):
     gross = calculate_gross(position, price)
     exit_fee = price * position["quantity"] * FEE_RATE
 
     return gross - exit_fee
 
 
-def open_position(symbol, side, price):
+def market_minimum_ok(exchange, symbol, quantity):
+    market = exchange.market(symbol)
+    limits = market.get("limits") or {}
+    amount_limits = limits.get("amount") or {}
+
+    minimum = amount_limits.get("min")
+
+    if minimum is not None and quantity < minimum:
+        logging.info(
+            "OMIS %s | CANTITATE VIRTUALA SUB MINIMUL RAPORTAT: %s",
+            symbol,
+            minimum
+        )
+        return False
+
+    return True
+
+
+def open_position(exchange, symbol, side, quote):
     global balance, realized_net
 
     if len(positions) >= MAX_POSITIONS:
         return
 
-    if symbol in positions or price <= 0:
+    if symbol in positions:
         return
 
-    equity = balance
-
-    notional = equity * POSITION_SIZE
-
-    if notional <= 0:
+    if quote["spread"] > MAX_SPREAD:
+        logging.info(
+            "OMIS %s | SPREAD PREA MARE: %.3f%%",
+            symbol,
+            quote["spread"] * 100
+        )
         return
 
+    price = quote["ask"] if side == "BUY" else quote["bid"]
+
+    if price <= 0 or balance <= 0:
+        return
+
+    notional = balance * POSITION_SIZE
     quantity = notional / price
+
+    if not market_minimum_ok(exchange, symbol, quantity):
+        return
+
     entry_fee = notional * FEE_RATE
 
     if balance < entry_fee:
@@ -203,12 +275,17 @@ def open_position(symbol, side, price):
         "entry_fee": entry_fee,
         "stop": stop,
         "target": target,
-        "opened_at": datetime.now(timezone.utc).isoformat()
+        "opened_at": now()
     }
 
     logging.info(
-        "DESCHIDERE VIRTUALA %s | %s | INTRARE %s | SL %s | TP %s",
-        side, symbol, fmt(price), fmt(stop), fmt(target)
+        "DESCHIDERE VIRTUALA %s | %s | INTRARE %s | SL %s | TP %s | SPREAD %.3f%%",
+        side,
+        symbol,
+        fmt(price),
+        fmt(stop),
+        fmt(target),
+        quote["spread"] * 100
     )
 
     save_state()
@@ -223,7 +300,7 @@ def close_position(symbol, price, reason):
     exit_fee = price * position["quantity"] * FEE_RATE
     entry_fee = position["entry_fee"]
 
-    net_trade = gross - entry_fee - exit_fee
+    net = gross - entry_fee - exit_fee
 
     balance += gross - exit_fee
     realized_net += gross - exit_fee
@@ -236,14 +313,17 @@ def close_position(symbol, price, reason):
         "gross": gross,
         "entry_fee": entry_fee,
         "exit_fee": exit_fee,
-        "net": net_trade,
+        "net": net,
         "reason": reason,
-        "closed_at": datetime.now(timezone.utc).isoformat()
+        "closed_at": now()
     })
 
     logging.info(
         "INCHIDERE %s | %s | PROFIT NET %+.6f USD | %s",
-        symbol, position["side"], net_trade, reason
+        symbol,
+        position["side"],
+        net,
+        reason
     )
 
     del positions[symbol]
@@ -255,17 +335,19 @@ def manage_positions(exchange):
         position = positions[symbol]
 
         try:
-            ticker = exchange.fetch_ticker(symbol)
-            price = ticker.get("last")
+            quote = get_quote(exchange, symbol)
 
-            if not price or price <= 0:
+            if not quote:
                 continue
+
+            price = get_exit_price(position, quote)
 
             if position["side"] == "BUY":
                 if price <= position["stop"]:
                     close_position(symbol, price, "STOP LOSS")
                 elif price >= position["target"]:
                     close_position(symbol, price, "TAKE PROFIT")
+
             else:
                 if price >= position["stop"]:
                     close_position(symbol, price, "STOP LOSS")
@@ -276,39 +358,33 @@ def manage_positions(exchange):
             logging.warning("EROARE POZITIE %s: %s", symbol, error)
 
 
-def get_equity(exchange):
-    equity = balance
+def report(exchange):
+    unrealized = 0.0
 
     for symbol, position in positions.items():
         try:
-            ticker = exchange.fetch_ticker(symbol)
-            price = ticker.get("last")
+            quote = get_quote(exchange, symbol)
 
-            if price and price > 0:
-                equity += unrealized_pnl(position, price)
+            if quote:
+                price = get_exit_price(position, quote)
+                unrealized += calculate_unrealized(position, price)
 
         except Exception as error:
-            logging.warning("EQUITY %s: %s", symbol, error)
+            logging.warning("EROARE RAPORT %s: %s", symbol, error)
 
-    return equity
-
-
-def report(exchange):
-    equity = get_equity(exchange)
+    equity = balance + unrealized
     total_profit = equity - INITIAL_BALANCE
 
     wins = sum(1 for trade in trades if trade["net"] > 0)
     losses = sum(1 for trade in trades if trade["net"] < 0)
 
-    win_rate = (
-        wins / len(trades) * 100
-        if trades else 0
-    )
+    win_rate = wins / len(trades) * 100 if trades else 0
 
-    logging.info("========== RAPORT V19 ==========")
+    logging.info("========== RAPORT V20 ==========")
     logging.info("SOLD DISPONIBIL: %.6f USD", balance)
     logging.info("PROFIT REALIZAT NET: %+.6f USD", realized_net)
-    logging.info("EQUITY VIRTUAL: %.6f USD", equity)
+    logging.info("PROFIT NEREALIZAT NET: %+.6f USD", unrealized)
+    logging.info("EQUITY VIRTUALA: %.6f USD", equity)
     logging.info("PROFIT TOTAL NET: %+.6f USD", total_profit)
     logging.info("POZITII DESCHISE: %s", len(positions))
     logging.info("TRANZACTII INCHISE: %s", len(trades))
@@ -321,9 +397,11 @@ def report(exchange):
 
 
 def main():
-    logging.info("========== MEME HUNTER AI V19 ==========")
-    logging.info("KRAKEN FUTURES | SIMULARE")
-    logging.info("ORDINE REALE DEZACTIVATE")
+    logging.info("========== MEME HUNTER AI V20 ==========")
+    logging.info("KRAKEN FUTURES | SMART PAPER TRADING")
+    logging.info("ORDINE REALE: DEZACTIVATE")
+    logging.info("SCANARE: %s SECUNDE", SCAN_INTERVAL)
+    logging.info("VERIFICARE POZITII: %s SECUNDE", MANAGE_INTERVAL)
 
     key = os.getenv("KRAKEN_API_KEY")
     secret = os.getenv("KRAKEN_API_SECRET")
@@ -355,60 +433,76 @@ def main():
 
         logging.info("CONTRACTE MEME: %s", len(instruments))
 
+        last_scan = 0
+        last_report = 0
+
         while True:
-            start = time.time()
+            current_time = time.monotonic()
 
             manage_positions(exchange)
 
-            for item in instruments:
-                market = next(
-                    (
-                        m for m in exchange.markets.values()
-                        if m.get("id") == item.get("symbol")
-                    ),
-                    None
-                )
+            if current_time - last_scan >= SCAN_INTERVAL:
+                logging.info("========== SCANARE V20 ==========")
 
-                if not market:
-                    continue
+                for item in instruments:
+                    market = next(
+                        (
+                            m for m in exchange.markets.values()
+                            if m.get("id") == item.get("symbol")
+                        ),
+                        None
+                    )
 
-                symbol = market["symbol"]
-
-                try:
-                    data = get_signal(exchange, symbol)
-
-                    if not data:
+                    if not market:
                         continue
 
-                    signal = data["signal"]
+                    symbol = market["symbol"]
 
-                    if signal in ("BUY", "SELL"):
-                        ticker = exchange.fetch_ticker(symbol)
-                        price = ticker.get("last")
+                    try:
+                        data = get_signal(exchange, symbol)
 
-                        if not price or price <= 0:
+                        if not data:
+                            continue
+
+                        signal = data["signal"]
+
+                        if signal not in ("BUY", "SELL"):
+                            continue
+
+                        quote = get_quote(exchange, symbol)
+
+                        if not quote:
                             continue
 
                         if symbol in positions:
                             if signal != positions[symbol]["side"]:
+                                price = get_exit_price(
+                                    positions[symbol],
+                                    quote
+                                )
                                 close_position(
                                     symbol,
                                     price,
                                     "SEMNAL INVERS"
                                 )
                         else:
-                            open_position(symbol, signal, price)
+                            open_position(
+                                exchange,
+                                symbol,
+                                signal,
+                                quote
+                            )
 
-                except Exception as error:
-                    logging.warning("%s | %s", symbol, error)
+                    except Exception as error:
+                        logging.warning("%s | %s", symbol, error)
 
-            report(exchange)
+                last_scan = time.monotonic()
 
-            elapsed = time.time() - start
-            wait = max(1, SCAN_INTERVAL - int(elapsed))
+            if time.monotonic() - last_report >= SCAN_INTERVAL:
+                report(exchange)
+                last_report = time.monotonic()
 
-            logging.info("URMATOAREA SCANARE IN %s SECUNDE", wait)
-            time.sleep(wait)
+            time.sleep(MANAGE_INTERVAL)
 
     except Exception as error:
         logging.error(
