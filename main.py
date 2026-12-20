@@ -9,13 +9,16 @@ import pandas as pd
 from datetime import datetime, timezone
 from config import (
     SYMBOLS, TIMEFRAME, START_BALANCE,
-    TRADE_AMOUNT, STOP_LOSS, TAKE_PROFIT
+    STOP_LOSS, TAKE_PROFIT
 )
 from strategy import generate_signal
 
 SCAN_INTERVAL = 5
 REPORT_INTERVAL = 60
 FEE_RATE = 0.0026
+RISK_PERCENT = 0.20
+MAX_TRADE_PERCENT = 0.20
+LOG_FILE = "trades.csv"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,6 +28,7 @@ logging.basicConfig(
 exchange = ccxt.kraken({"enableRateLimit": True})
 
 balance = float(START_BALANCE)
+initial_balance = balance
 positions = {}
 last_candles = {}
 
@@ -34,23 +38,21 @@ losses = 0
 total_profit = 0.0
 last_report = time.time()
 
-LOG_FILE = "trades.csv"
-
 
 def prepare_csv():
     if not os.path.exists(LOG_FILE):
         with open(LOG_FILE, "w", newline="") as file:
             csv.writer(file).writerow([
                 "time", "symbol", "entry", "exit",
-                "reason", "net_profit"
+                "amount", "reason", "net_profit"
             ])
 
 
-def save_trade(symbol, entry, price, reason, profit):
+def save_trade(symbol, entry, price, amount, reason, profit):
     with open(LOG_FILE, "a", newline="") as file:
         csv.writer(file).writerow([
             datetime.now(timezone.utc).isoformat(),
-            symbol, entry, price, reason, round(profit, 6)
+            symbol, entry, price, amount, reason, round(profit, 6)
         ])
 
 
@@ -79,7 +81,10 @@ def close_position(symbol, price, reason):
     else:
         losses += 1
 
-    save_trade(symbol, position["entry"], price, reason, net_profit)
+    save_trade(
+        symbol, position["entry"], price,
+        position["cost"], reason, net_profit
+    )
 
     logging.info(
         f"SELL SIMULAT | {symbol} | {reason} | "
@@ -107,6 +112,9 @@ def check_position(symbol):
 
 def scan_symbol(symbol):
     global balance
+
+    if symbol in positions:
+        return
 
     candles = exchange.fetch_ohlcv(
         symbol, timeframe=TIMEFRAME, limit=100
@@ -139,24 +147,33 @@ def scan_symbol(symbol):
     if signal != "BUY":
         return
 
-    entry_fee = TRADE_AMOUNT * FEE_RATE
-    required = TRADE_AMOUNT + entry_fee
+    trade_amount = min(
+        balance * RISK_PERCENT,
+        initial_balance * MAX_TRADE_PERCENT
+    )
 
-    if balance < required:
+    entry_fee = trade_amount * FEE_RATE
+    required = trade_amount + entry_fee
+
+    if trade_amount <= 0 or balance < required:
         logging.info(f"{symbol} | SOLD INSUFICIENT")
         return
 
-    quantity = TRADE_AMOUNT / price
+    quantity = trade_amount / price
     balance -= required
 
     positions[symbol] = {
         "entry": price,
         "quantity": quantity,
-        "cost": TRADE_AMOUNT,
+        "cost": trade_amount,
         "entry_fee": entry_fee
     }
 
-    logging.info(f"BUY SIMULAT | {symbol} | {price:.6f}")
+    logging.info(
+        f"BUY SIMULAT | {symbol} | "
+        f"SUMA: {trade_amount:.2f} EUR | "
+        f"PRICE: {price:.6f}"
+    )
 
 
 def report():
@@ -179,23 +196,23 @@ def report():
 
     total_equity = balance + open_value
     total_pl = total_profit + unrealized_profit
-    win_rate = (wins / total_trades * 100) if total_trades else 0
+    win_rate = wins / total_trades * 100 if total_trades else 0
 
-    logging.info("========== RAPORT V5 ==========")
+    logging.info("========== RAPORT V6 ==========")
     logging.info(f"SOLD DISPONIBIL: {balance:.2f} EUR")
     logging.info(f"POZITII DESCHISE: {len(positions)}")
     logging.info(f"VALOARE POZITII: {open_value:.2f} EUR")
-    logging.info(f"VALOARE TOTALA: {total_equity:.2f} EUR")
+    logging.info(f"PORTOFOLIU TOTAL: {total_equity:.2f} EUR")
     logging.info(f"PROFIT NET TOTAL: {total_pl:.4f} EUR")
     logging.info(f"TRADES: {total_trades} | WIN: {wins} | LOSS: {losses}")
     logging.info(f"WIN RATE: {win_rate:.2f}%")
-    logging.info("===============================")
+    logging.info("================================")
 
 
 prepare_csv()
 
-logging.info("MEME HUNTER AI V5 PORNIT")
-logging.info("MOD: SIMULARE MULTI-COIN")
+logging.info("MEME HUNTER AI V6 PORNIT")
+logging.info("MOD: SIMULARE COMPOUNDING")
 logging.info(f"MONede: {SYMBOLS}")
 logging.info(f"SOLD INITIAL: {balance:.2f} EUR")
 
