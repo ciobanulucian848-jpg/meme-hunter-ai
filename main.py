@@ -179,7 +179,7 @@ def main():
     logging.info("SOLD INITIAL: 20 EUR")
     logging.info("LEVIER SIMULAT: 10x")
     logging.info("MAXIM 5 POZITII")
-    logging.info("ORDINE REALE: ACTIVATE")
+    logging.info("ORDINE REALE: DEZACTIVATE")
 
     exchange.load_markets()
 
