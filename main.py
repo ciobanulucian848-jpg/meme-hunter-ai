@@ -4,16 +4,18 @@ import logging
 import ccxt
 import pandas as pd
 
-# MEME HUNTER AI V9
-# SIMULARE - FARA ORDINE REALE
+# MEME HUNTER AI V10
+# FUTURES SIMULATOR - NO REAL ORDERS
 
 START_BALANCE = 20.0
 LEVERAGE = 10
 MAX_POSITIONS = 5
 MARGIN_PERCENT = 0.10
+
 STOP_LOSS = 0.015
 TAKE_PROFIT = 0.03
 FEE_RATE = 0.0006
+TIMEFRAME = "1m"
 
 SYMBOLS = [
     "BTC/EUR",
@@ -35,11 +37,15 @@ exchange = ccxt.kraken({
 
 balance = START_BALANCE
 positions = {}
+realized_pnl = 0.0
+closed_trades = 0
+winning_trades = 0
+losing_trades = 0
 
 
 def get_signal(symbol):
     candles = exchange.fetch_ohlcv(
-        symbol, "1m", limit=60
+        symbol, TIMEFRAME, limit=60
     )
 
     df = pd.DataFrame(
@@ -59,6 +65,7 @@ def get_signal(symbol):
     ).mean()
 
     delta = df["close"].diff()
+
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
@@ -73,8 +80,12 @@ def get_signal(symbol):
     rs = avg_gain / avg_loss.replace(0, 0.000001)
     df["rsi"] = 100 - (100 / (1 + rs))
 
-    previous = df.iloc[-2]
-    current = df.iloc[-1]
+    # Folosim lumanarea inchisa
+    previous = df.iloc[-3]
+    current = df.iloc[-2]
+
+    if pd.isna(current["rsi"]):
+        return "WAIT", float(current["close"])
 
     if (
         previous["ema9"] <= previous["ema21"]
@@ -92,28 +103,38 @@ def get_signal(symbol):
     return "WAIT", float(current["close"])
 
 
+def unrealized_pnl(pos, price):
+    if pos["side"] == "LONG":
+        change = (price - pos["entry"]) / pos["entry"]
+    else:
+        change = (pos["entry"] - price) / pos["entry"]
+
+    return change * pos["notional"]
+
+
 def close_position(symbol, price, reason):
-    global balance
+    global balance, realized_pnl
+    global closed_trades, winning_trades, losing_trades
 
     pos = positions[symbol]
 
-    if pos["side"] == "LONG":
-        pnl = (
-            (price - pos["entry"]) / pos["entry"]
-        ) * pos["notional"]
-    else:
-        pnl = (
-            (pos["entry"] - price) / pos["entry"]
-        ) * pos["notional"]
-
+    pnl = unrealized_pnl(pos, price)
     exit_fee = pos["notional"] * FEE_RATE
+
     net_pnl = pnl - pos["entry_fee"] - exit_fee
 
     balance += pos["margin"] + pnl - exit_fee
+    realized_pnl += net_pnl
+    closed_trades += 1
+
+    if net_pnl > 0:
+        winning_trades += 1
+    else:
+        losing_trades += 1
 
     logging.info(
         f"INCHIDERE {symbol} | {reason} | "
-        f"PROFIT NET: {net_pnl:.4f} EUR"
+        f"PNL NET: {net_pnl:.4f} EUR"
     )
 
     del positions[symbol]
@@ -132,7 +153,7 @@ def open_position(symbol, side, price):
     notional = margin * LEVERAGE
     entry_fee = notional * FEE_RATE
 
-    if balance < margin + entry_fee or margin <= 0:
+    if margin <= 0 or balance < margin + entry_fee:
         return
 
     balance -= margin + entry_fee
@@ -155,10 +176,8 @@ def open_position(symbol, side, price):
 def check_position(symbol, price, signal):
     pos = positions[symbol]
 
-    if pos["side"] == "LONG":
-        change = (price - pos["entry"]) / pos["entry"]
-    else:
-        change = (pos["entry"] - price) / pos["entry"]
+    pnl = unrealized_pnl(pos, price)
+    change = pnl / pos["notional"]
 
     if change <= -STOP_LOSS:
         close_position(symbol, price, "STOP LOSS")
@@ -173,15 +192,56 @@ def check_position(symbol, price, signal):
         close_position(symbol, price, "SEMNAL INVERS")
 
 
-def main():
-    logging.info("========== MEME HUNTER AI V9 ==========")
-    logging.info("MOD: SIMULARE FUTURES")
-    logging.info("SOLD INITIAL: 20 EUR")
-    logging.info("LEVIER SIMULAT: 10x")
-    logging.info("MAXIM 5 POZITII")
+def report():
+    unrealized = 0.0
+    locked_margin = 0.0
+    estimated_exit_fees = 0.0
+
+    for symbol, pos in positions.items():
+        try:
+            price = exchange.fetch_ticker(symbol)["last"]
+
+            if price is None:
+                continue
+
+            unrealized += unrealized_pnl(pos, price)
+            locked_margin += pos["margin"]
+            estimated_exit_fees += pos["notional"] * FEE_RATE
+
+        except Exception as error:
+            logging.warning(
+                f"RAPORT PRET {symbol}: {type(error).__name__}"
+            )
+
+    equity = (
+        balance
+        + locked_margin
+        + unrealized
+        - estimated_exit_fees
+    )
+
+    logging.info("========== RAPORT V10 ==========")
+    logging.info(f"SOLD DISPONIBIL: {balance:.4f} EUR")
+    logging.info(f"MARJA BLOCATA: {locked_margin:.4f} EUR")
+    logging.info(f"PNL NEREALIZAT: {unrealized:.4f} EUR")
+    logging.info(f"PNL REALIZAT NET: {realized_pnl:.4f} EUR")
+    logging.info(f"CAPITAL TOTAL ESTIMAT: {equity:.4f} EUR")
+    logging.info(f"POZITII DESCHISE: {len(positions)}")
+    logging.info(f"TRANZACTII INCHISE: {closed_trades}")
+    logging.info(f"CASTIGATOARE: {winning_trades}")
+    logging.info(f"PIERZATOARE: {losing_trades}")
     logging.info("ORDINE REALE: DEZACTIVATE")
 
+
+def main():
     exchange.load_markets()
+
+    logging.info("========== MEME HUNTER AI V10 ==========")
+    logging.info("MOD: SIMULARE FUTURES")
+    logging.info(f"SOLD INITIAL: {START_BALANCE} EUR")
+    logging.info(f"LEVIER SIMULAT: {LEVERAGE}x")
+    logging.info(f"MAXIM POZITII: {MAX_POSITIONS}")
+    logging.info("ORDINE REALE: DEZACTIVATE")
 
     while True:
         for symbol in SYMBOLS:
@@ -195,8 +255,7 @@ def main():
                     open_position(symbol, signal, price)
 
                 logging.info(
-                    f"{symbol} | PRET: {price} | "
-                    f"SEMNAL: {signal}"
+                    f"{symbol} | PRET: {price} | SEMNAL: {signal}"
                 )
 
             except Exception as error:
@@ -204,27 +263,10 @@ def main():
                     f"{symbol} | {type(error).__name__}: {error}"
                 )
 
-        unrealized = 0.0
-
-        for symbol, pos in positions.items():
-            try:
-                price = exchange.fetch_ticker(symbol)["last"]
-
-                if pos["side"] == "LONG":
-                    change = (price - pos["entry"]) / pos["entry"]
-                else:
-                    change = (pos["entry"] - price) / pos["entry"]
-
-                unrealized += change * pos["notional"]
-
-            except Exception:
-                pass
-
-        logging.info(
-            f"RAPORT | SOLD: {balance:.2f} EUR | "
-            f"POZITII: {len(positions)} | "
-            f"PNL NEREALIZAT: {unrealized:.4f} EUR"
-        )
+        try:
+            report()
+        except Exception as error:
+            logging.error(f"RAPORT: {error}")
 
         time.sleep(60)
 
