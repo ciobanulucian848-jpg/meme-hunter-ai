@@ -9,58 +9,75 @@ logging.basicConfig(
 )
 
 def main():
-    logging.info("========== MEME HUNTER AI V13 ==========")
-    logging.info("KRAKEN FUTURES REAL")
-    logging.info("MOD: READ ONLY - FARA ORDINE")
+    logging.info("========== MEME HUNTER AI V14 ==========")
+    logging.info("KRAKEN FUTURES")
+    logging.info("READ ONLY - FARA ORDINE")
 
-    api_key = os.getenv("KRAKEN_API_KEY")
-    api_secret = os.getenv("KRAKEN_API_SECRET")
+    key = os.getenv("KRAKEN_API_KEY")
+    secret = os.getenv("KRAKEN_API_SECRET")
 
-    if not api_key or not api_secret:
+    if not key or not secret:
         logging.error("LIPSESC CHEILE API")
         return
 
     exchange = ccxt.krakenfutures({
-        "apiKey": api_key,
-        "secret": api_secret,
+        "apiKey": key,
+        "secret": secret,
         "enableRateLimit": True,
         "timeout": 20000
     })
 
     try:
-        markets = exchange.load_markets()
-        logging.info("PIETE FUTURES: OK")
+        exchange.load_markets()
 
-        count = 0
+        result = exchange.privateGetTradingInstruments()
+        instruments = result.get("instruments", [])
 
-        for symbol, market in markets.items():
-            if market.get("active") and (
-                market.get("swap") or market.get("future")
-            ):
-                limits = market.get("limits") or {}
-                amount = limits.get("amount") or {}
+        logging.info("PIETE ACCESIBILE: %s", len(instruments))
 
-                logging.info(
-                    "CONTRACT: %s | MINIM: %s | SIZE: %s",
-                    symbol,
-                    amount.get("min"),
-                    market.get("contractSize")
+        for item in instruments:
+            if not item.get("tradeable", True):
+                continue
+
+            if item.get("isExpired") or item.get("suspended"):
+                continue
+
+            symbol = item.get("symbol")
+            minimum = item.get("minimumTradeSize")
+            category = item.get("category")
+            margins = item.get("marginLevels") or []
+
+            initial_margin = None
+            maintenance_margin = None
+
+            if margins:
+                initial_margin = margins[0].get("initialMargin")
+                maintenance_margin = margins[0].get(
+                    "maintenanceMargin"
                 )
-                count += 1
 
-        logging.info("CONTRACTE ACTIVE: %s", count)
+            logging.info(
+                "PIATA: %s | MINIM: %s | MARJA INITIALA: %s | "
+                "MARJA MENTINERE: %s | CATEGORIE: %s",
+                symbol,
+                minimum,
+                initial_margin,
+                maintenance_margin,
+                category
+            )
 
         balance = exchange.fetch_balance()
-        logging.info("AUTENTIFICARE: REUSITA")
+
+        logging.info("AUTENTIFICARE: OK")
 
         for currency, data in balance.items():
             if isinstance(data, dict):
                 total = data.get("total")
-                if total is not None and total != 0:
+                if total:
                     logging.info("SOLD %s: %s", currency, total)
 
         logging.info("ORDINE TRIMISE: 0")
-        logging.info("VERIFICARE TERMINATA")
+        logging.info("V14 TERMINAT")
 
     except Exception as error:
         logging.error(
