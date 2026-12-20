@@ -13,6 +13,8 @@ logging.basicConfig(
     format="%(asctime)s | %(message)s"
 )
 
+VERSION = "V21 DIAGNOSTIC"
+
 SCAN_INTERVAL = 60
 MANAGE_INTERVAL = 10
 
@@ -67,22 +69,18 @@ def load_state():
         logging.info("ISTORIC NOU | SOLD: %.2f USD", INITIAL_BALANCE)
         return
 
-    try:
-        with open(STATE_FILE, "r") as file:
-            state = json.load(file)
+    with open(STATE_FILE, "r") as file:
+        state = json.load(file)
 
-        balance = float(state["balance"])
-        realized_net = float(state["realized_net"])
-        positions = state.get("positions", {})
-        trades = state.get("trades", [])
+    balance = float(state["balance"])
+    realized_net = float(state["realized_net"])
+    positions = state.get("positions", {})
+    trades = state.get("trades", [])
 
-        logging.info("ISTORIC RESTAURAT")
-        logging.info("POZITII: %s", len(positions))
-        logging.info("TRANZACTII: %s", len(trades))
-
-    except Exception as error:
-        logging.error("EROARE CITIRE ISTORIC: %s", error)
-        raise
+    logging.info("ISTORIC RESTAURAT")
+    logging.info("SOLD: %.6f USD", balance)
+    logging.info("POZITII: %s", len(positions))
+    logging.info("TRANZACTII: %s", len(trades))
 
 
 def ema(values, period):
@@ -162,25 +160,35 @@ def get_signal(exchange, symbol):
     )
 
     signal = "WAIT"
+    reason = "CONDITII NEINDEPLINITE"
 
-    if (
-        fast > slow
-        and 50 <= rsi <= 68
-        and volume_ratio >= MIN_VOLUME_RATIO
-    ):
-        signal = "BUY"
+    if fast > slow and 50 <= rsi <= 68:
+        if volume_ratio >= MIN_VOLUME_RATIO:
+            signal = "BUY"
+            reason = "EMA BULLISH + RSI VALID + VOLUM"
+        else:
+            reason = "VOLUM PREA MIC PENTRU BUY"
 
-    elif (
-        fast < slow
-        and rsi >= 45
-        and volume_ratio >= MIN_VOLUME_RATIO
-    ):
-        signal = "SELL"
+    elif fast < slow and rsi >= 45:
+        if volume_ratio >= MIN_VOLUME_RATIO:
+            signal = "SELL"
+            reason = "EMA BEARISH + RSI VALID + VOLUM"
+        else:
+            reason = "VOLUM PREA MIC PENTRU SELL"
+
+    elif fast > slow:
+        reason = "EMA BULLISH DAR RSI IN AFARA INTERVALULUI"
+
+    elif fast < slow:
+        reason = "EMA BEARISH DAR RSI SUB 45"
 
     return {
         "signal": signal,
         "rsi": rsi,
-        "volume": volume_ratio
+        "volume": volume_ratio,
+        "fast": fast,
+        "slow": slow,
+        "reason": reason
     }
 
 
@@ -201,7 +209,6 @@ def calculate_gross(position, price):
 def calculate_unrealized(position, price):
     gross = calculate_gross(position, price)
     exit_fee = price * position["quantity"] * FEE_RATE
-
     return gross - exit_fee
 
 
@@ -214,11 +221,16 @@ def market_minimum_ok(exchange, symbol, quantity):
 
     if minimum is not None and quantity < minimum:
         logging.info(
-            "OMIS %s | CANTITATE VIRTUALA SUB MINIMUL RAPORTAT: %s",
-            symbol,
-            minimum
+            "RESPINS %s | CANTITATE SUB MINIM: %s",
+            symbol, minimum
         )
         return False
+
+    if minimum is None:
+        logging.info(
+            "ATENTIE %s | MINIMUL CONTRACTULUI NU ESTE RAPORTAT DE CCXT",
+            symbol
+        )
 
     return True
 
@@ -227,22 +239,24 @@ def open_position(exchange, symbol, side, quote):
     global balance, realized_net
 
     if len(positions) >= MAX_POSITIONS:
+        logging.info("RESPINS %s | LIMITA DE POZITII ATINSA", symbol)
         return
 
     if symbol in positions:
+        logging.info("RESPINS %s | POZITIE DEJA DESCHISA", symbol)
         return
 
     if quote["spread"] > MAX_SPREAD:
         logging.info(
-            "OMIS %s | SPREAD PREA MARE: %.3f%%",
-            symbol,
-            quote["spread"] * 100
+            "RESPINS %s | SPREAD PREA MARE: %.3f%%",
+            symbol, quote["spread"] * 100
         )
         return
 
     price = quote["ask"] if side == "BUY" else quote["bid"]
 
     if price <= 0 or balance <= 0:
+        logging.info("RESPINS %s | PRET SAU SOLD INVALID", symbol)
         return
 
     notional = balance * POSITION_SIZE
@@ -254,6 +268,7 @@ def open_position(exchange, symbol, side, quote):
     entry_fee = notional * FEE_RATE
 
     if balance < entry_fee:
+        logging.info("RESPINS %s | SOLD INSUFICIENT", symbol)
         return
 
     if side == "BUY":
@@ -279,13 +294,8 @@ def open_position(exchange, symbol, side, quote):
     }
 
     logging.info(
-        "DESCHIDERE VIRTUALA %s | %s | INTRARE %s | SL %s | TP %s | SPREAD %.3f%%",
-        side,
-        symbol,
-        fmt(price),
-        fmt(stop),
-        fmt(target),
-        quote["spread"] * 100
+        "DESCHIDERE VIRTUALA %s | %s | INTRARE %s | SL %s | TP %s",
+        side, symbol, fmt(price), fmt(stop), fmt(target)
     )
 
     save_state()
@@ -320,10 +330,7 @@ def close_position(symbol, price, reason):
 
     logging.info(
         "INCHIDERE %s | %s | PROFIT NET %+.6f USD | %s",
-        symbol,
-        position["side"],
-        net,
-        reason
+        symbol, position["side"], net, reason
     )
 
     del positions[symbol]
@@ -347,7 +354,6 @@ def manage_positions(exchange):
                     close_position(symbol, price, "STOP LOSS")
                 elif price >= position["target"]:
                     close_position(symbol, price, "TAKE PROFIT")
-
             else:
                 if price >= position["stop"]:
                     close_position(symbol, price, "STOP LOSS")
@@ -380,7 +386,7 @@ def report(exchange):
 
     win_rate = wins / len(trades) * 100 if trades else 0
 
-    logging.info("========== RAPORT V20 ==========")
+    logging.info("========== RAPORT V21 ==========")
     logging.info("SOLD DISPONIBIL: %.6f USD", balance)
     logging.info("PROFIT REALIZAT NET: %+.6f USD", realized_net)
     logging.info("PROFIT NEREALIZAT NET: %+.6f USD", unrealized)
@@ -397,11 +403,10 @@ def report(exchange):
 
 
 def main():
-    logging.info("========== MEME HUNTER AI V20 ==========")
-    logging.info("KRAKEN FUTURES | SMART PAPER TRADING")
+    logging.info("========== MEME HUNTER AI %s ==========", VERSION)
+    logging.info("KRAKEN FUTURES | DIAGNOSTIC PAPER TRADING")
     logging.info("ORDINE REALE: DEZACTIVATE")
     logging.info("SCANARE: %s SECUNDE", SCAN_INTERVAL)
-    logging.info("VERIFICARE POZITII: %s SECUNDE", MANAGE_INTERVAL)
 
     key = os.getenv("KRAKEN_API_KEY")
     secret = os.getenv("KRAKEN_API_SECRET")
@@ -442,7 +447,7 @@ def main():
             manage_positions(exchange)
 
             if current_time - last_scan >= SCAN_INTERVAL:
-                logging.info("========== SCANARE V20 ==========")
+                logging.info("========== SCANARE DIAGNOSTIC V21 ==========")
 
                 for item in instruments:
                     market = next(
@@ -454,6 +459,10 @@ def main():
                     )
 
                     if not market:
+                        logging.info(
+                            "RESPINS %s | PIATA NU ESTE IN CCXT",
+                            item.get("symbol")
+                        )
                         continue
 
                     symbol = market["symbol"]
@@ -462,39 +471,70 @@ def main():
                         data = get_signal(exchange, symbol)
 
                         if not data:
+                            logging.info(
+                                "%s | DATE INSUFICIENTE",
+                                symbol
+                            )
                             continue
 
                         signal = data["signal"]
 
-                        if signal not in ("BUY", "SELL"):
-                            continue
+                        logging.info(
+                            "ANALIZA %s | %s | RSI %.2f | EMA9 %s | EMA21 %s | VOLUM %.2fx | %s",
+                            symbol,
+                            signal,
+                            data["rsi"],
+                            fmt(data["fast"]),
+                            fmt(data["slow"]),
+                            data["volume"],
+                            data["reason"]
+                        )
 
                         quote = get_quote(exchange, symbol)
 
                         if not quote:
+                            logging.info(
+                                "RESPINS %s | COTATIE BID/ASK INDISPONIBILA",
+                                symbol
+                            )
+                            continue
+
+                        logging.info(
+                            "PIATA %s | BID %s | ASK %s | SPREAD %.3f%%",
+                            symbol,
+                            fmt(quote["bid"]),
+                            fmt(quote["ask"]),
+                            quote["spread"] * 100
+                        )
+
+                        if signal not in ("BUY", "SELL"):
                             continue
 
                         if symbol in positions:
                             if signal != positions[symbol]["side"]:
                                 price = get_exit_price(
-                                    positions[symbol],
-                                    quote
+                                    positions[symbol], quote
                                 )
                                 close_position(
-                                    symbol,
-                                    price,
-                                    "SEMNAL INVERS"
+                                    symbol, price, "SEMNAL INVERS"
+                                )
+                            else:
+                                logging.info(
+                                    "%s | POZITIE EXISTENTA IN ACEEASI DIRECTIE",
+                                    symbol
                                 )
                         else:
                             open_position(
-                                exchange,
-                                symbol,
-                                signal,
-                                quote
+                                exchange, symbol, signal, quote
                             )
 
                     except Exception as error:
-                        logging.warning("%s | %s", symbol, error)
+                        logging.warning(
+                            "EROARE ANALIZA %s | %s: %s",
+                            symbol,
+                            type(error).__name__,
+                            error
+                        )
 
                 last_scan = time.monotonic()
 
