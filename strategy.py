@@ -8,8 +8,15 @@ def calculate_rsi(data, period=14):
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
-    avg_gain = gain.rolling(period).mean()
-    avg_loss = loss.rolling(period).mean()
+    avg_gain = gain.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
+
+    avg_loss = loss.ewm(
+        alpha=1 / period,
+        adjust=False
+    ).mean()
 
     rs = avg_gain / avg_loss.replace(0, 0.000001)
 
@@ -18,6 +25,9 @@ def calculate_rsi(data, period=14):
 
 def generate_signal(data):
     data = data.copy()
+
+    if len(data) < 30:
+        return "WAIT"
 
     data["EMA9"] = data["close"].ewm(
         span=9, adjust=False
@@ -37,15 +47,14 @@ def generate_signal(data):
     if pd.isna(current["RSI"]) or pd.isna(current["VOL_AVG"]):
         return "WAIT"
 
-    # BUY: trend ascendent + RSI + volum
     buy_signal = (
         current["EMA9"] > current["EMA21"]
+        and previous["EMA9"] <= previous["EMA21"]
         and current["close"] > current["EMA9"]
-        and 52 <= current["RSI"] <= 70
+        and 50 <= current["RSI"] <= 68
         and current["volume"] >= current["VOL_AVG"] * 0.8
     )
 
-    # SELL: trend slabit sau inversat
     sell_signal = (
         current["EMA9"] < current["EMA21"]
         or current["RSI"] < 45
