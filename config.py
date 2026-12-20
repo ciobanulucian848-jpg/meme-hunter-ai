@@ -1,10 +1,10 @@
 
 SYMBOLS = [
-    "BTC/USD",
-    "ETH/USD",
-    "SOL/USD",
-    "XRP/USD",
-    "DOGE/USD"
+    "BTC/EUR",
+    "ETH/EUR",
+    "SOL/EUR",
+    "XRP/EUR",
+    "DOGE/EUR"
 ]
 
 TIMEFRAME = "1m"
