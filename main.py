@@ -17,10 +17,17 @@ POSITION_SIZE = 0.10
 STOP_LOSS = 0.015
 TAKE_PROFIT = 0.03
 
+# Comision estimativ, nu tariful confirmat al contului Kraken
+FEE_RATE = 0.0005
+
 balance = INITIAL_BALANCE
 positions = {}
+realized_net = 0.0
 closed_trades = 0
-total_profit = 0.0
+
+
+def fmt(value):
+    return f"{value:.12g}"
 
 
 def ema(values, period):
@@ -64,9 +71,6 @@ def get_signal(exchange, symbol):
     closes = [c[4] for c in candles[:-1]]
     volumes = [c[5] for c in candles[:-1]]
 
-    if len(closes) < 30:
-        return None
-
     fast = ema(closes[-30:], 9)
     slow = ema(closes[-30:], 21)
     rsi = calculate_rsi(closes)
@@ -81,7 +85,6 @@ def get_signal(exchange, symbol):
 
     if fast > slow and 50 <= rsi <= 68 and volume_ratio >= 0.8:
         signal = "BUY"
-
     elif fast < slow and rsi >= 45:
         signal = "SELL"
 
@@ -92,26 +95,40 @@ def get_signal(exchange, symbol):
     }
 
 
+def unrealized_pnl(position, price):
+    if position["side"] == "BUY":
+        gross = (price - position["entry"]) * position["quantity"]
+    else:
+        gross = (position["entry"] - price) * position["quantity"]
+
+    exit_fee = price * position["quantity"] * FEE_RATE
+
+    return gross - exit_fee
+
+
 def close_position(symbol, price, reason):
-    global balance, closed_trades, total_profit
+    global balance, realized_net, closed_trades
 
     position = positions[symbol]
 
     if position["side"] == "BUY":
-        pnl = (price - position["entry"]) * position["quantity"]
+        gross = (price - position["entry"]) * position["quantity"]
     else:
-        pnl = (position["entry"] - price) * position["quantity"]
+        gross = (position["entry"] - price) * position["quantity"]
 
-    balance += pnl
-    total_profit += pnl
+    exit_fee = price * position["quantity"] * FEE_RATE
+    net = gross - exit_fee
+
+    balance += net
+    realized_net += net
     closed_trades += 1
 
     logging.info(
-        "INCHIDERE %s | %s | PRET %.8f | REZULTAT %+.4f USD | %s",
+        "INCHIDERE %s | %s | PRET %s | PROFIT NET %+.6f USD | %s",
         symbol,
         position["side"],
-        price,
-        pnl,
+        fmt(price),
+        net,
         reason
     )
 
@@ -126,7 +143,7 @@ def manage_positions(exchange):
             ticker = exchange.fetch_ticker(symbol)
             price = ticker.get("last")
 
-            if not price:
+            if not price or price <= 0:
                 continue
 
             if position["side"] == "BUY":
@@ -134,7 +151,6 @@ def manage_positions(exchange):
                     close_position(symbol, price, "STOP LOSS")
                 elif price >= position["target"]:
                     close_position(symbol, price, "TAKE PROFIT")
-
             else:
                 if price >= position["stop"]:
                     close_position(symbol, price, "STOP LOSS")
@@ -146,20 +162,25 @@ def manage_positions(exchange):
 
 
 def open_position(symbol, side, price):
-    global balance
+    global balance, realized_net
 
     if len(positions) >= MAX_POSITIONS:
         return
 
-    if symbol in positions or balance <= 0:
+    if symbol in positions or price <= 0:
         return
 
-    notional = balance * POSITION_SIZE
+    equity = get_equity()
+    notional = equity * POSITION_SIZE
 
-    if price <= 0:
+    if notional <= 0:
         return
 
     quantity = notional / price
+    entry_fee = notional * FEE_RATE
+
+    if balance < entry_fee:
+        return
 
     if side == "BUY":
         stop = price * (1 - STOP_LOSS)
@@ -168,28 +189,86 @@ def open_position(symbol, side, price):
         stop = price * (1 + STOP_LOSS)
         target = price * (1 - TAKE_PROFIT)
 
+    balance -= entry_fee
+    realized_net -= entry_fee
+
     positions[symbol] = {
         "side": side,
         "entry": price,
         "quantity": quantity,
+        "notional": notional,
+        "entry_fee": entry_fee,
         "stop": stop,
         "target": target
     }
 
     logging.info(
-        "DESCHIDERE VIRTUALA %s | %s | INTRARE %.8f | SL %.8f | TP %.8f",
+        "DESCHIDERE VIRTUALA %s | %s | INTRARE %s | SL %s | TP %s | TAXA %.6f",
         side,
         symbol,
-        price,
-        stop,
-        target
+        fmt(price),
+        fmt(stop),
+        fmt(target),
+        entry_fee
     )
 
 
+def get_equity():
+    equity = balance
+
+    for position in positions.values():
+        try:
+            ticker = exchange.fetch_ticker(position["symbol"])
+            price = ticker.get("last")
+
+            if price and price > 0:
+                equity += unrealized_pnl(position, price)
+        except Exception:
+            pass
+
+    return equity
+
+
+def report(exchange):
+    global balance
+
+    equity = balance
+    unrealized = 0.0
+
+    for symbol, position in positions.items():
+        try:
+            ticker = exchange.fetch_ticker(symbol)
+            price = ticker.get("last")
+
+            if not price or price <= 0:
+                continue
+
+            pnl = unrealized_pnl(position, price)
+            unrealized += pnl
+
+        except Exception as error:
+            logging.warning("RAPORT %s: %s", symbol, error)
+
+    equity += unrealized
+
+    logging.info("========== RAPORT V18 ==========")
+    logging.info("SOLD DISPONIBIL: %.6f USD", balance)
+    logging.info("PROFIT REALIZAT NET: %+.6f USD", realized_net)
+    logging.info("PROFIT NEREALIZAT NET: %+.6f USD", unrealized)
+    logging.info("EQUITY VIRTUAL: %.6f USD", equity)
+    logging.info("PROFIT TOTAL NET: %+.6f USD", equity - INITIAL_BALANCE)
+    logging.info("TRANZACTII INCHISE: %s", closed_trades)
+    logging.info("POZITII DESCHISE: %s", len(positions))
+    logging.info("ORDINE REALE: 0")
+
+
 def main():
-    logging.info("========== MEME HUNTER AI V17 ==========")
+    global exchange
+
+    logging.info("========== MEME HUNTER AI V18 ==========")
     logging.info("KRAKEN FUTURES | SIMULARE")
-    logging.info("ORDINE REALE: DEZACTIVATE")
+    logging.info("COMISIOANE ESTIMATE: %.3f%% PE SENS", FEE_RATE * 100)
+    logging.info("ORDINE REALE DEZACTIVATE")
 
     key = os.getenv("KRAKEN_API_KEY")
     secret = os.getenv("KRAKEN_API_SECRET")
@@ -219,7 +298,7 @@ def main():
         ]
 
         logging.info("CONTRACTE MEME: %s", len(instruments))
-        logging.info("SOLD VIRTUAL INITIAL: %.2f USD", balance)
+        logging.info("SOLD INITIAL VIRTUAL: %.2f USD", balance)
 
         while True:
             start = time.time()
@@ -252,13 +331,11 @@ def main():
                         ticker = exchange.fetch_ticker(symbol)
                         price = ticker.get("last")
 
-                        if not price:
+                        if not price or price <= 0:
                             continue
 
                         if symbol in positions:
-                            old_side = positions[symbol]["side"]
-
-                            if signal != old_side:
+                            if signal != positions[symbol]["side"]:
                                 close_position(
                                     symbol,
                                     price,
@@ -270,12 +347,7 @@ def main():
                 except Exception as error:
                     logging.warning("%s | %s", symbol, error)
 
-            logging.info("========== RAPORT VIRTUAL ==========")
-            logging.info("SOLD VIRTUAL: %.4f USD", balance)
-            logging.info("PROFIT REALIZAT: %+.4f USD", total_profit)
-            logging.info("TRANZACTII INCHISE: %s", closed_trades)
-            logging.info("POZITII DESCHISE: %s", len(positions))
-            logging.info("ORDINE REALE: 0")
+            report(exchange)
 
             elapsed = time.time() - start
             wait = max(1, SCAN_INTERVAL - int(elapsed))
