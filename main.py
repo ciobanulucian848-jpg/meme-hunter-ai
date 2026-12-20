@@ -17,7 +17,7 @@ SCAN_INTERVAL = 5
 REPORT_INTERVAL = 60
 FEE_RATE = 0.0026
 RISK_PERCENT = 0.20
-MAX_TRADE_PERCENT = 0.20
+MAX_POSITIONS = 5
 LOG_FILE = "trades.csv"
 
 logging.basicConfig(
@@ -52,7 +52,8 @@ def save_trade(symbol, entry, price, amount, reason, profit):
     with open(LOG_FILE, "a", newline="") as file:
         csv.writer(file).writerow([
             datetime.now(timezone.utc).isoformat(),
-            symbol, entry, price, amount, reason, round(profit, 6)
+            symbol, entry, price, amount, reason,
+            round(profit, 6)
         ])
 
 
@@ -116,6 +117,9 @@ def scan_symbol(symbol):
     if symbol in positions:
         return
 
+    if len(positions) >= MAX_POSITIONS:
+        return
+
     candles = exchange.fetch_ohlcv(
         symbol, timeframe=TIMEFRAME, limit=100
     )
@@ -147,11 +151,7 @@ def scan_symbol(symbol):
     if signal != "BUY":
         return
 
-    trade_amount = min(
-        balance * RISK_PERCENT,
-        initial_balance * MAX_TRADE_PERCENT
-    )
-
+    trade_amount = balance * RISK_PERCENT
     entry_fee = trade_amount * FEE_RATE
     required = trade_amount + entry_fee
 
@@ -198,20 +198,22 @@ def report():
     total_pl = total_profit + unrealized_profit
     win_rate = wins / total_trades * 100 if total_trades else 0
 
-    logging.info("========== RAPORT V6 ==========")
+    logging.info("========== RAPORT V7 ==========")
     logging.info(f"SOLD DISPONIBIL: {balance:.2f} EUR")
     logging.info(f"POZITII DESCHISE: {len(positions)}")
     logging.info(f"VALOARE POZITII: {open_value:.2f} EUR")
     logging.info(f"PORTOFOLIU TOTAL: {total_equity:.2f} EUR")
     logging.info(f"PROFIT NET TOTAL: {total_pl:.4f} EUR")
-    logging.info(f"TRADES: {total_trades} | WIN: {wins} | LOSS: {losses}")
+    logging.info(
+        f"TRADES: {total_trades} | WIN: {wins} | LOSS: {losses}"
+    )
     logging.info(f"WIN RATE: {win_rate:.2f}%")
     logging.info("================================")
 
 
 prepare_csv()
 
-logging.info("MEME HUNTER AI V6 PORNIT")
+logging.info("MEME HUNTER AI V7 PORNIT")
 logging.info("MOD: SIMULARE COMPOUNDING")
 logging.info(f"MONede: {SYMBOLS}")
 logging.info(f"SOLD INITIAL: {balance:.2f} EUR")
