@@ -9,7 +9,7 @@ logging.basicConfig(
 )
 
 def main():
-    logging.info("========== MEME HUNTER AI V12 ==========")
+    logging.info("========== MEME HUNTER AI V13 ==========")
     logging.info("KRAKEN FUTURES REAL")
     logging.info("MOD: READ ONLY - FARA ORDINE")
 
@@ -28,8 +28,27 @@ def main():
     })
 
     try:
-        exchange.load_markets()
+        markets = exchange.load_markets()
         logging.info("PIETE FUTURES: OK")
+
+        count = 0
+
+        for symbol, market in markets.items():
+            if market.get("active") and (
+                market.get("swap") or market.get("future")
+            ):
+                limits = market.get("limits") or {}
+                amount = limits.get("amount") or {}
+
+                logging.info(
+                    "CONTRACT: %s | MINIM: %s | SIZE: %s",
+                    symbol,
+                    amount.get("min"),
+                    market.get("contractSize")
+                )
+                count += 1
+
+        logging.info("CONTRACTE ACTIVE: %s", count)
 
         balance = exchange.fetch_balance()
         logging.info("AUTENTIFICARE: REUSITA")
@@ -38,13 +57,17 @@ def main():
             if isinstance(data, dict):
                 total = data.get("total")
                 if total is not None and total != 0:
-                    logging.info(f"SOLD {currency}: {total}")
+                    logging.info("SOLD %s: %s", currency, total)
 
         logging.info("ORDINE TRIMISE: 0")
         logging.info("VERIFICARE TERMINATA")
 
     except Exception as error:
-        logging.error(f"EROARE: {type(error).__name__}: {error}")
+        logging.error(
+            "EROARE: %s: %s",
+            type(error).__name__,
+            error
+        )
 
 if __name__ == "__main__":
     main()
