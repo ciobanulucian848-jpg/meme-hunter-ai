@@ -30,7 +30,7 @@ def main():
     try:
         exchange.load_markets()
 
-        result = exchange.privateGetTradingInstruments()
+        result = exchange.public_get_instruments()
         instruments = result.get("instruments", [])
 
         logging.info("PIETE ACCESIBILE: %s", len(instruments))
