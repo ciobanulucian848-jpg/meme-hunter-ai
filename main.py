@@ -1,3 +1,4 @@
+
 import time
 import logging
 import ccxt
@@ -9,6 +10,10 @@ from config import (
 )
 from strategy import generate_signal
 
+# CONFIGURARE
+SCAN_INTERVAL = 10
+FEE_RATE = 0.0026  # comision estimativ 0.26% / ordin
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(message)s"
@@ -16,17 +21,24 @@ logging.basicConfig(
 
 exchange = ccxt.kraken({"enableRateLimit": True})
 
-balance = START_BALANCE
+balance = float(START_BALANCE)
 position = None
 last_candle = None
 
-logging.info("MEME HUNTER AI PORNIT")
+total_trades = 0
+winning_trades = 0
+losing_trades = 0
+total_profit = 0.0
+
+logging.info("MEME HUNTER AI V2 PORNIT")
 logging.info("MOD: SIMULARE")
-logging.info(f"SOLD VIRTUAL: {balance} EUR")
+logging.info(f"SOLD INITIAL: {balance:.2f} EUR")
 
 
 def run_bot():
     global balance, position, last_candle
+    global total_trades, winning_trades
+    global losing_trades, total_profit
 
     candles = exchange.fetch_ohlcv(
         SYMBOL, timeframe=TIMEFRAME, limit=100
@@ -37,7 +49,7 @@ def run_bot():
         columns=["time", "open", "high", "low", "close", "volume"]
     )
 
-    # Folosim doar lumânările închise
+    # Doar lumânări închise
     data = data.iloc[:-1].copy()
 
     if len(data) < 30:
@@ -53,38 +65,85 @@ def run_bot():
     price = float(data.iloc[-1]["close"])
     signal = generate_signal(data)
 
-    logging.info(f"BTC/USD: {price} | Semnal: {signal}")
+    logging.info(
+        f"BTC/USD: {price:.2f} | SIGNAL: {signal}"
+    )
 
+    # INTRARE
     if position is None and signal == "BUY":
+
         if balance >= TRADE_AMOUNT:
+
             quantity = TRADE_AMOUNT / price
-            balance -= TRADE_AMOUNT
+            entry_fee = TRADE_AMOUNT * FEE_RATE
+
+            if balance < TRADE_AMOUNT + entry_fee:
+                return
+
+            balance -= TRADE_AMOUNT + entry_fee
+
             position = {
                 "price": price,
-                "quantity": quantity
+                "quantity": quantity,
+                "fee": entry_fee
             }
-            logging.info("SIMULARE: CUMPARARE")
 
+            logging.info(
+                f"BUY SIMULAT | PRET: {price:.2f}"
+            )
+
+    # IEȘIRE
     elif position is not None:
+
         entry = position["price"]
 
         stop = entry * (1 - STOP_LOSS / 100)
         target = entry * (1 + TAKE_PROFIT / 100)
 
-        if price <= stop or price >= target or signal == "SELL":
-            value = position["quantity"] * price
-            profit = value - TRADE_AMOUNT
-            balance += value
-            position = None
+        if (
+            price <= stop
+            or price >= target
+            or signal == "SELL"
+        ):
 
-            logging.info(f"POZITIE INCHISA | Profit: {profit:.4f} EUR")
-            logging.info(f"SOLD: {balance:.2f} EUR")
+            value = position["quantity"] * price
+            exit_fee = value * FEE_RATE
+
+            net_profit = (
+                value - TRADE_AMOUNT
+                - position["fee"] - exit_fee
+            )
+
+            balance += value - exit_fee
+
+            total_trades += 1
+            total_profit += net_profit
+
+            if net_profit > 0:
+                winning_trades += 1
+            else:
+                losing_trades += 1
+
+            logging.info(
+                f"SELL SIMULAT | PROFIT NET: {net_profit:.4f} EUR"
+            )
+
+            logging.info(
+                f"SOLD: {balance:.2f} EUR | "
+                f"TRADES: {total_trades} | "
+                f"WIN: {winning_trades} | "
+                f"LOSS: {losing_trades} | "
+                f"TOTAL P/L: {total_profit:.4f} EUR"
+            )
+
+            position = None
 
 
 while True:
     try:
         run_bot()
-        time.sleep(30)
+        time.sleep(SCAN_INTERVAL)
+
     except Exception as error:
-        logging.error(f"Eroare: {error}")
-        time.sleep(60)
+        logging.error(f"EROARE: {error}")
+        time.sleep(30)
