@@ -9,7 +9,7 @@ from statistics import mean
 import ccxt
 
 # ============================================================
-# MEME HUNTER AI V26 - ADAPTIVE RISK PAPER
+# "V27 ALL KRAKEN FUTURES PAPER"
 # Kraken Futures | PAPER ONLY | NO REAL ORDERS
 # ============================================================
 VERSION = "V26 ADAPTIVE RISK PAPER"
@@ -20,7 +20,7 @@ MANAGE_INTERVAL = int(os.getenv("MANAGE_INTERVAL", "5"))
 REPORT_INTERVAL = int(os.getenv("REPORT_INTERVAL", "120"))
 INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "20"))
 MAX_POSITIONS = 5
-MAX_COINS = 50
+MAX_COINS = 0  # 0 = toate contractele eligibile
 
 POSITION_NOTIONAL_PCT = 0.10
 MAX_TOTAL_EXPOSURE_PCT = 0.50
@@ -521,26 +521,58 @@ def report(exchange):
     save_state()
 
 
-def get_meme_instruments(exchange):
-    result = exchange.public_get_instruments()
-    instruments = [x for x in result.get("instruments", [])
-                   if x.get("category") == "Meme" and x.get("tradeable", True)
-                   and not x.get("isExpired") and not x.get("suspended")]
-    by_id = {m.get("id"): m for m in exchange.markets.values()}
-    candidates = [by_id[x.get("symbol")]["symbol"] for x in instruments
-                  if x.get("symbol") in by_id and by_id[x.get("symbol")].get("active", True)]
-    try:
-        tickers = exchange.fetch_tickers(candidates)
-        ranked = []
-        for symbol in candidates:
-            t = tickers.get(symbol, {})
-            ranked.append((symbol, safe_float(t.get("quoteVolume"), 0.0) or 0.0,
-                           safe_float(t.get("baseVolume"), 0.0) or 0.0))
-        ranked.sort(key=lambda x: (x[1], x[2]), reverse=True)
-        candidates = [x[0] for x in ranked]
-    except Exception as e:
-        logging.warning("CLASAMENT VOLUM INDISPONIBIL | %s", e)
-    return candidates[:MAX_COINS], len(instruments)
+def get_all_futures_instruments(exchange):
+    """
+    Toate contractele Futures/Perpetual active,
+    liniare, cu cotare sau decontare USD/USDT.
+    """
+    eligible = []
+    now_ms = exchange.milliseconds()
+
+    for symbol, market in exchange.markets.items():
+        try:
+            if market.get("active") is False:
+                continue
+
+            if not market.get("contract"):
+                continue
+
+            if not (market.get("swap") or market.get("future")):
+                continue
+
+            if market.get("inverse") is True:
+                continue
+
+            if market.get("linear") is not True:
+                continue
+
+            settle = str(market.get("settle") or "").upper()
+            quote = str(market.get("quote") or "").upper()
+
+            if settle not in ("USD", "USDT") and quote not in ("USD", "USDT"):
+                continue
+
+            expiry = market.get("expiry")
+            if expiry and expiry <= now_ms:
+                continue
+
+            eligible.append(symbol)
+
+        except Exception as e:
+            logging.warning("EROARE FILTRARE %s | %s", symbol, e)
+
+    eligible = sorted(set(eligible))
+    total = len(eligible)
+
+    if MAX_COINS > 0:
+        eligible = eligible[:MAX_COINS]
+
+    logging.info(
+        "UNIVERS KRAKEN FUTURES | ELIGIBILE: %s | SELECTATE: %s",
+        total, len(eligible)
+    )
+
+    return eligible, total
 
 
 def analyze_coin(exchange, symbol):
@@ -570,8 +602,7 @@ def main():
     try:
         exchange.load_markets()
         load_state()
-        symbols, total = get_meme_instruments(exchange)
-        logging.info("CONTRACTE MEME ELIGIBILE: %s | SELECTATE: %s", total, len(symbols))
+        symbols, total = get_all_futures_instruments(exchange)
         if not symbols:
             logging.error("NU AM GASIT CONTRACTE MEME ELIGIBILE")
             return
