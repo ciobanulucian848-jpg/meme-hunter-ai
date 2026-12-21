@@ -9,10 +9,10 @@ from statistics import mean
 import ccxt
 
 # ============================================================
-# MEME HUNTER AI V24 - SMART SCALPING PAPER
+# MEME HUNTER AI V25 - ADAPTIVE SPREAD PAPER
 # Kraken Futures | PAPER ONLY | NO REAL ORDERS
 # ============================================================
-VERSION = "V24 SMART SCALPING PAPER"
+VERSION = "V25 ADAPTIVE SPREAD PAPER"
 LIVE_ORDERS = False
 
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "120"))
@@ -32,7 +32,11 @@ TRAILING_DISTANCE_PCT = 0.0025
 
 # Estimated fee per side. Confirm actual Kraken Futures fee tier.
 FEE_RATE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))
-MAX_SPREAD = 0.001
+# Spread adaptiv: scorurile mai bune pot accepta spread ceva mai mare.
+# Limita absoluta ramane 0.25%; nu fortam intrari pe piete foarte scumpe.
+MAX_SPREAD_BASE = 0.0015       # 0.15% pentru scor 60-69
+MAX_SPREAD_STRONG = 0.0025     # 0.25% pentru scor >= 70
+MIN_EXPECTED_NET_PCT = 0.003   # minimum 0.30% net estimat la TP, dupa comisioane
 MIN_VOLUME_RATIO = 0.80
 MIN_ENTRY_SCORE = 60
 ORDERBOOK_LIMIT = 10
@@ -308,14 +312,32 @@ def current_equity(exchange=None):
     return balance + unrealized
 
 
+def allowed_spread(score):
+    return MAX_SPREAD_STRONG if score >= 70 else MAX_SPREAD_BASE
+
+
+def expected_net_at_target():
+    # Intrarea/iesirea paper folosesc ask/bid, deci spread-ul este deja
+    # reflectat in preturile de executie; aici scadem doar comisioanele.
+    return TAKE_PROFIT_PCT - (2.0 * FEE_RATE)
+
+
 def open_position(exchange, symbol, side, quote, score):
     global balance
     if LIVE_ORDERS:
         logging.critical("SIGURANTA: ordinele reale sunt dezactivate in acest program."); return
     if symbol in positions or len(positions) >= MAX_POSITIONS:
         return
-    if quote["spread"] > MAX_SPREAD:
-        logging.info("RESPINS %s | SPREAD %.4f%% PESTE LIMITA", symbol, quote["spread"] * 100); return
+    spread_limit = allowed_spread(score)
+    if quote["spread"] > spread_limit:
+        logging.info("RESPINS %s | SPREAD %.4f%% PESTE LIMITA ADAPTIVA %.3f%% | SCOR %s",
+                     symbol, quote["spread"] * 100, spread_limit * 100, score)
+        return
+    net_edge = expected_net_at_target()
+    if net_edge < MIN_EXPECTED_NET_PCT:
+        logging.info("RESPINS %s | NET ESTIMAT LA TP %.3f%% SUB PRAG %.3f%%",
+                     symbol, net_edge * 100, MIN_EXPECTED_NET_PCT * 100)
+        return
     equity = current_equity(exchange)
     if equity <= 0:
         return
@@ -427,7 +449,7 @@ def report(exchange):
     wins = sum(1 for t in trades if float(t.get("net", 0)) > 0)
     losses = sum(1 for t in trades if float(t.get("net", 0)) < 0)
     win_rate = wins / len(trades) * 100 if trades else 0.0
-    logging.info("========== RAPORT V24 ==========")
+    logging.info("========== RAPORT V25 ==========")
     logging.info("SOLD DISPONIBIL: %.6f USD", balance)
     logging.info("PROFIT REALIZAT NET: %+.6f USD", realized_net)
     logging.info("PROFIT NEREALIZAT NET: %+.6f USD", unrealized)
@@ -479,8 +501,8 @@ def main():
     logging.info("KRAKEN FUTURES | PAPER TRADING | ORDINE REALE: DEZACTIVATE")
     logging.info("MAX COINS: %s | MAX POSITIONS: %s | TIMEFRAMES: %s | MIN SCORE: %s",
                  MAX_COINS, MAX_POSITIONS, ",".join(TIMEFRAMES), MIN_ENTRY_SCORE)
-    logging.info("TP %.3f%% | SL %.3f%% | SPREAD MAX %.3f%% | FEE/SIDE %.4f%%",
-                 TAKE_PROFIT_PCT * 100, STOP_LOSS_PCT * 100, MAX_SPREAD * 100, FEE_RATE * 100)
+    logging.info("TP %.3f%% | SL %.3f%% | SPREAD ADAPTIV 0.15%%-0.25%% | FEE/SIDE %.4f%% | NET TP ESTIMAT %.3f%%",
+                 TAKE_PROFIT_PCT * 100, STOP_LOSS_PCT * 100, FEE_RATE * 100, expected_net_at_target() * 100)
     key, secret = os.getenv("KRAKEN_API_KEY"), os.getenv("KRAKEN_API_SECRET")
     if not key or not secret:
         logging.error("LIPSESC CHEILE API KRAKEN FUTURES")
@@ -501,7 +523,7 @@ def main():
             now_mono = time.monotonic()
             if now_mono - last_scan >= SCAN_INTERVAL:
                 started = time.monotonic()
-                logging.info("========== SCANARE V24 ==========")
+                logging.info("========== SCANARE V25 ==========")
                 opportunities = []
                 for symbol in symbols:
                     try:
