@@ -12,7 +12,7 @@ import ccxt
 # "V27 ALL KRAKEN FUTURES PAPER"
 # Kraken Futures | PAPER ONLY | NO REAL ORDERS
 # ============================================================
-VERSION = "V26 ADAPTIVE RISK PAPER"
+VERSION = "V27 ALL KRAKEN FUTURES PAPER"
 LIVE_ORDERS = False  # HARD SAFETY: this build contains no create_order call
 
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "120"))
@@ -523,8 +523,8 @@ def report(exchange):
 
 def get_all_futures_instruments(exchange):
     """
-    Toate contractele Futures/Perpetual active,
-    liniare, cu cotare sau decontare USD/USDT.
+    Selecteaza contractele Futures/Perpetual active,
+    USD/USDT, fara contractele inverse.
     """
     eligible = []
     now_ms = exchange.milliseconds()
@@ -543,7 +543,9 @@ def get_all_futures_instruments(exchange):
             if market.get("inverse") is True:
                 continue
 
-            if market.get("linear") is not True:
+            # Excludem explicit contractele declarate neliniare.
+            # Acceptam si metadata unde linear lipseste.
+            if market.get("linear") is False:
                 continue
 
             settle = str(market.get("settle") or "").upper()
@@ -572,18 +574,11 @@ def get_all_futures_instruments(exchange):
         total, len(eligible)
     )
 
+    for symbol in eligible:
+        logging.info("CONTRACT SELECTAT: %s", symbol)
+
     return eligible, total
 
-
-def analyze_coin(exchange, symbol):
-    data = {tf: get_timeframe_data(exchange, symbol, tf) for tf in TIMEFRAMES}
-    if any(data[tf] is None for tf in TIMEFRAMES):
-        return None
-    imbalance = get_orderbook_imbalance(exchange, symbol)
-    funding = get_funding_rate(exchange, symbol)
-    signal, score, reason = score_opportunity(data, imbalance, funding)
-    return {"signal": signal, "score": score, "reason": reason, "tf": data,
-            "imbalance": imbalance, "funding": funding}
 
 
 def main():
