@@ -10,12 +10,12 @@ from statistics import mean
 import ccxt
 
 # ============================================================
-# MEME HUNTER AI V28 FAST SCAN
+# MEME HUNTER AI V29 SMART FAST SCAN
 # KRAKEN FUTURES | PAPER ONLY | NO REAL ORDERS
 # ============================================================
 
-VERSION = "V28 FAST SCAN PAPER"
-LIVE_ORDERS = False
+VERSION = "V29 SMART FAST SCAN PAPER"
+LIVE_ORDERS = False  # HARD SAFETY: NEVER ENABLE REAL ORDERS
 
 SCAN_INTERVAL = int(os.getenv("SCAN_INTERVAL", "60"))
 MANAGE_INTERVAL = int(os.getenv("MANAGE_INTERVAL", "5"))
@@ -26,9 +26,9 @@ INITIAL_BALANCE = float(os.getenv("INITIAL_BALANCE", "20"))
 MAX_POSITIONS = 5
 MAX_COINS = 0
 
-# FAST SCAN
 MAX_DEEP_ANALYSIS = int(os.getenv("MAX_DEEP_ANALYSIS", "12"))
 MIN_QUICK_SCORE = 25
+
 OHLCV_LIMIT = 100
 ORDERBOOK_LIMIT = 10
 
@@ -46,11 +46,15 @@ FEE_RATE = float(os.getenv("PAPER_FEE_RATE", "0.0005"))
 MAX_SPREAD_BASE = 0.0015
 MAX_SPREAD_STRONG = 0.0025
 MIN_EXPECTED_NET_PCT = 0.003
+
 MIN_VOLUME_RATIO = 0.80
 MIN_ENTRY_SCORE = 60
 
+# V29 FILTERS
+MIN_ATR_PCT = float(os.getenv("MIN_ATR_PCT", "0.0008"))
+MAX_ATR_PCT = float(os.getenv("MAX_ATR_PCT", "0.0200"))
+
 RSI_PERIOD = 14
-TIMEFRAMES = ("5m", "15m", "1h")
 STATE_FILE = os.getenv("BOT_STATE_FILE", "bot_state.json")
 
 logging.basicConfig(
@@ -63,6 +67,7 @@ realized_net = 0.0
 positions = {}
 trades = []
 initial_balance_loaded = INITIAL_BALANCE
+last_manage = 0.0
 
 
 def now():
@@ -112,10 +117,7 @@ def load_state():
     global initial_balance_loaded
 
     if not os.path.exists(STATE_FILE):
-        logging.info(
-            "ISTORIC NOU | SOLD INITIAL: %.2f USD",
-            INITIAL_BALANCE
-        )
+        logging.info("ISTORIC NOU | SOLD INITIAL: %.2f USD", INITIAL_BALANCE)
         return
 
     with open(STATE_FILE, "r", encoding="utf-8") as f:
@@ -129,9 +131,7 @@ def load_state():
         state.get("initial_balance", INITIAL_BALANCE)
     )
 
-    realized_net = sum(
-        float(t.get("net", 0)) for t in trades
-    )
+    realized_net = sum(float(t.get("net", 0)) for t in trades)
 
     for p in positions.values():
         p.setdefault("contract_size", 1.0)
@@ -167,7 +167,6 @@ def load_state():
         "ISTORIC RESTAURAT | VERSIUNE: %s",
         state.get("version", "necunoscuta")
     )
-
     logging.info(
         "SOLD: %.6f USD | POZITII: %s | TRANZACTII: %s",
         balance, len(positions), len(trades)
@@ -207,20 +206,13 @@ def calculate_rsi(values, period=14):
     avg_loss = mean(losses[:period])
 
     for i in range(period, len(changes)):
-        avg_gain = (
-            avg_gain * (period - 1) + gains[i]
-        ) / period
-
-        avg_loss = (
-            avg_loss * (period - 1) + losses[i]
-        ) / period
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
 
     if avg_gain == 0 and avg_loss == 0:
         return 50.0
-
     if avg_loss == 0:
         return 100.0
-
     if avg_gain == 0:
         return 0.0
 
@@ -253,9 +245,7 @@ def calculate_atr(highs, lows, closes, period=14):
     value = mean(true_ranges[:period])
 
     for tr in true_ranges[period:]:
-        value = (
-            value * (period - 1) + tr
-        ) / period
+        value = (value * (period - 1) + tr) / period
 
     return value
 
@@ -323,20 +313,14 @@ def build_timeframe_data(exchange, timeframe, candles):
     last_volume = volumes[-1]
 
     volume_ratio = (
-        last_volume / avg_volume
-        if avg_volume > 0 else None
+        last_volume / avg_volume if avg_volume > 0 else None
     )
 
     prior_high = max(highs[-21:-1])
     prior_low = min(lows[-21:-1])
 
     atr = calculate_atr(highs, lows, closes, 14)
-
-    atr_pct = (
-        atr / closes[-1]
-        if atr is not None and closes[-1] > 0
-        else None
-    )
+    atr_pct = atr / closes[-1] if atr is not None else None
 
     return {
         "fast": fast,
@@ -363,18 +347,12 @@ def get_timeframe_data(exchange, symbol, timeframe):
         timeframe=timeframe,
         limit=OHLCV_LIMIT
     )
-
-    return build_timeframe_data(
-        exchange, timeframe, candles
-    )
+    return build_timeframe_data(exchange, timeframe, candles)
 
 
 def get_orderbook_imbalance(exchange, symbol):
     try:
-        book = exchange.fetch_order_book(
-            symbol,
-            limit=ORDERBOOK_LIMIT
-        )
+        book = exchange.fetch_order_book(symbol, limit=ORDERBOOK_LIMIT)
 
         bids = book.get("bids") or []
         asks = book.get("asks") or []
@@ -382,25 +360,17 @@ def get_orderbook_imbalance(exchange, symbol):
         bid_depth = sum(
             float(x[0]) * float(x[1])
             for x in bids[:ORDERBOOK_LIMIT]
-            if len(x) >= 2
-            and valid_number(x[0])
-            and valid_number(x[1])
+            if len(x) >= 2 and valid_number(x[0]) and valid_number(x[1])
         )
 
         ask_depth = sum(
             float(x[0]) * float(x[1])
             for x in asks[:ORDERBOOK_LIMIT]
-            if len(x) >= 2
-            and valid_number(x[0])
-            and valid_number(x[1])
+            if len(x) >= 2 and valid_number(x[0]) and valid_number(x[1])
         )
 
         total = bid_depth + ask_depth
-
-        return (
-            (bid_depth - ask_depth) / total
-            if total > 0 else None
-        )
+        return (bid_depth - ask_depth) / total if total > 0 else None
 
     except Exception:
         return None
@@ -423,12 +393,6 @@ def get_funding_rate(exchange, symbol):
 # ============================================================
 
 def quick_score(data):
-    """
-    Filtru rapid pe 5m.
-    Nu deschide pozitii. Doar selecteaza candidatii
-    pentru analiza aprofundata.
-    """
-
     if not data:
         return 0, "WAIT"
 
@@ -467,7 +431,6 @@ def quick_score(data):
 
     if data["breakout_up"]:
         buy += 25
-
     if data["breakout_down"]:
         sell += 25
 
@@ -521,21 +484,16 @@ def score_opportunity(tf_data, imbalance, funding):
         if side == "BUY" and 48 <= rsi <= 68:
             score += 15
             reasons.append("RSI OK")
-
         elif side == "SELL" and 32 <= rsi <= 52:
             score += 15
             reasons.append("RSI OK")
-
         elif side == "BUY" and 43 <= rsi < 48:
             score += 8
-
         elif side == "SELL" and 52 < rsi <= 57:
             score += 8
-
         elif side == "BUY" and recovering_up:
             score += 12
             reasons.append("RSI RECUPERARE")
-
         elif side == "SELL" and reversing_down:
             score += 12
             reasons.append("RSI INTOARCERE")
@@ -553,8 +511,7 @@ def score_opportunity(tf_data, imbalance, funding):
                 score += 4
 
         breakout = (
-            five["breakout_up"]
-            if side == "BUY"
+            five["breakout_up"] if side == "BUY"
             else five["breakout_down"]
         )
 
@@ -564,14 +521,11 @@ def score_opportunity(tf_data, imbalance, funding):
 
         if imbalance is not None:
             favorable = (
-                imbalance >= 0.10
-                if side == "BUY"
+                imbalance >= 0.10 if side == "BUY"
                 else imbalance <= -0.10
             )
-
             against = (
-                imbalance <= -0.10
-                if side == "BUY"
+                imbalance <= -0.10 if side == "BUY"
                 else imbalance >= 0.10
             )
 
@@ -605,6 +559,25 @@ def score_opportunity(tf_data, imbalance, funding):
     if best[1] < MIN_ENTRY_SCORE:
         return "WAIT", best[1], best[2] + " | SCOR SUB PRAG"
 
+    # V29: ATR prea mic sau prea mare = fara intrare.
+    atr_pct = five.get("atr_pct")
+
+    if atr_pct is None:
+        return "WAIT", best[1], best[2] + " | ATR INDISPONIBIL"
+
+    if atr_pct < MIN_ATR_PCT:
+        return "WAIT", best[1], best[2] + " | ATR PREA MIC"
+
+    if atr_pct > MAX_ATR_PCT:
+        return "WAIT", best[1], best[2] + " | ATR PREA MARE"
+
+    # V29: nu intra impotriva unei miscari RSI extreme.
+    if best[0] == "BUY" and rsi > 70 and not reversing_down:
+        return "WAIT", best[1], best[2] + " | BUY SUPRACUMPARAT"
+
+    if best[0] == "SELL" and rsi < 30 and not recovering_up:
+        return "WAIT", best[1], best[2] + " | SELL SUPRAVANDUT"
+
     if rsi < 25 and not recovering_up:
         return "WAIT", best[1], best[2] + " | RSI SUPRAVANDUT"
 
@@ -621,9 +594,7 @@ def score_opportunity(tf_data, imbalance, funding):
 
 
 def analyze_coin(exchange, symbol, cached_5m=None):
-    five = cached_5m or get_timeframe_data(
-        exchange, symbol, "5m"
-    )
+    five = cached_5m or get_timeframe_data(exchange, symbol, "5m")
 
     if not five:
         return None
@@ -634,18 +605,12 @@ def analyze_coin(exchange, symbol, cached_5m=None):
     if not fifteen or not hourly:
         return None
 
-    data = {
-        "5m": five,
-        "15m": fifteen,
-        "1h": hourly,
-    }
+    data = {"5m": five, "15m": fifteen, "1h": hourly}
 
     imbalance = get_orderbook_imbalance(exchange, symbol)
     funding = get_funding_rate(exchange, symbol)
 
-    signal, score, reason = score_opportunity(
-        data, imbalance, funding
-    )
+    signal, score, reason = score_opportunity(data, imbalance, funding)
 
     return {
         "signal": signal,
@@ -662,22 +627,23 @@ def analyze_coin(exchange, symbol, cached_5m=None):
 # ============================================================
 
 def market_minimum_ok(exchange, symbol, quantity, notional):
-    limits = exchange.market(symbol).get("limits") or {}
+    market = exchange.market(symbol)
+    limits = market.get("limits") or {}
 
     amin = (limits.get("amount") or {}).get("min")
     cmin = (limits.get("cost") or {}).get("min")
 
-    if amin is not None and quantity < amin:
+    if amin is not None and quantity < float(amin):
         logging.info(
-            "RESPINS %s | SUB MINIM CANTITATE %s",
-            symbol, amin
+            "RESPINS %s | SUB MINIM CANTITATE %s | QTY %s",
+            symbol, amin, fmt(quantity)
         )
         return False
 
-    if cmin is not None and notional < cmin:
+    if cmin is not None and notional < float(cmin):
         logging.info(
-            "RESPINS %s | SUB MINIM VALOARE %s",
-            symbol, cmin
+            "RESPINS %s | SUB MINIM VALOARE %s | NOTIONAL %.6f",
+            symbol, cmin, notional
         )
         return False
 
@@ -686,34 +652,24 @@ def market_minimum_ok(exchange, symbol, quantity, notional):
 
 def calculate_gross(p, price):
     cs = float(p.get("contract_size", 1.0))
-
     move = (
-        price - p["entry"]
-        if p["side"] == "BUY"
+        price - p["entry"] if p["side"] == "BUY"
         else p["entry"] - price
     )
-
     return move * p["quantity"] * cs
 
 
 def calculate_unrealized(p, price):
     gross = calculate_gross(p, price)
-
     exit_fee = (
-        price
-        * p["quantity"]
-        * p.get("contract_size", 1.0)
-        * FEE_RATE
+        price * p["quantity"]
+        * p.get("contract_size", 1.0) * FEE_RATE
     )
-
     return gross - exit_fee
 
 
 def total_open_notional():
-    return sum(
-        float(p.get("notional", 0.0))
-        for p in positions.values()
-    )
+    return sum(float(p.get("notional", 0.0)) for p in positions.values())
 
 
 def current_equity(exchange=None):
@@ -723,13 +679,8 @@ def current_equity(exchange=None):
         for symbol, p in list(positions.items()):
             try:
                 q = get_quote(exchange, symbol)
-
                 if q:
-                    px = (
-                        q["bid"]
-                        if p["side"] == "BUY"
-                        else q["ask"]
-                    )
+                    px = q["bid"] if p["side"] == "BUY" else q["ask"]
                     unrealized += calculate_unrealized(p, px)
             except Exception:
                 pass
@@ -738,15 +689,12 @@ def current_equity(exchange=None):
 
 
 def allowed_spread(score):
-    return (
-        MAX_SPREAD_STRONG
-        if score >= 70
-        else MAX_SPREAD_BASE
-    )
+    return MAX_SPREAD_STRONG if score >= 70 else MAX_SPREAD_BASE
 
 
-def expected_net_at_target(target_pct):
-    return target_pct - (2.0 * FEE_RATE)
+def expected_net_at_target(target_pct, spread_pct):
+    # Estimare conservatoare: comisioane dus-intors + spread.
+    return target_pct - (2.0 * FEE_RATE) - spread_pct
 
 
 def adaptive_risk_levels(atr_pct):
@@ -754,12 +702,10 @@ def adaptive_risk_levels(atr_pct):
         return STOP_LOSS_PCT, TAKE_PROFIT_PCT
 
     stop_pct = max(0.0045, min(0.0100, atr_pct * 1.5))
-
     target_pct = max(
         0.0090,
         min(0.0180, atr_pct * 2.4, stop_pct * 2.0)
     )
-
     target_pct = max(target_pct, stop_pct * 1.5)
 
     return stop_pct, target_pct
@@ -775,9 +721,7 @@ def open_position(exchange, symbol, side, quote, score, atr_pct=None):
     if symbol in positions or len(positions) >= MAX_POSITIONS:
         return
 
-    spread_limit = allowed_spread(score)
-
-    if quote["spread"] > spread_limit:
+    if quote["spread"] > allowed_spread(score):
         logging.info(
             "RESPINS %s | SPREAD %.4f%%",
             symbol, quote["spread"] * 100
@@ -785,17 +729,16 @@ def open_position(exchange, symbol, side, quote, score, atr_pct=None):
         return
 
     stop_pct, target_pct = adaptive_risk_levels(atr_pct)
-    net_edge = expected_net_at_target(target_pct)
+    net_edge = expected_net_at_target(target_pct, quote["spread"])
 
     if net_edge < MIN_EXPECTED_NET_PCT:
         logging.info(
-            "RESPINS %s | NET TP SUB PRAG",
-            symbol
+            "RESPINS %s | NET TP SUB PRAG | ESTIMAT %.3f%%",
+            symbol, net_edge * 100
         )
         return
 
     equity = current_equity(exchange)
-
     if equity <= 0:
         return
 
@@ -806,7 +749,6 @@ def open_position(exchange, symbol, side, quote, score, atr_pct=None):
         return
 
     cs = safe_float(market.get("contractSize"), 1.0)
-
     if not cs or cs <= 0:
         return
 
@@ -821,12 +763,31 @@ def open_position(exchange, symbol, side, quote, score, atr_pct=None):
     ):
         return
 
-    qty = notional / (price * cs)
+    raw_qty = notional / (price * cs)
+
+    # V29: verifica minimul INAINTE de amount_to_precision.
+    limits = market.get("limits") or {}
+    amount_min = (limits.get("amount") or {}).get("min")
+    cost_min = (limits.get("cost") or {}).get("min")
+
+    if amount_min is not None and raw_qty < float(amount_min):
+        logging.info(
+            "RESPINS %s | CANTITATE CALCULATA %.10g < MINIM %s",
+            symbol, raw_qty, amount_min
+        )
+        return
+
+    if cost_min is not None and notional < float(cost_min):
+        logging.info(
+            "RESPINS %s | VALOARE CALCULATA %.6f < MINIM %s",
+            symbol, notional, cost_min
+        )
+        return
 
     try:
-        qty = float(exchange.amount_to_precision(symbol, qty))
+        qty = float(exchange.amount_to_precision(symbol, raw_qty))
     except Exception as e:
-        logging.warning("PRECIZIE %s | %s", symbol, e)
+        logging.info("PRECIZIE %s | %s", symbol, e)
         return
 
     if qty <= 0:
@@ -838,19 +799,15 @@ def open_position(exchange, symbol, side, quote, score, atr_pct=None):
         return
 
     entry_fee = notional * FEE_RATE
-
     if balance < entry_fee:
         return
 
     stop = (
-        price * (1 - stop_pct)
-        if side == "BUY"
+        price * (1 - stop_pct) if side == "BUY"
         else price * (1 + stop_pct)
     )
-
     target = (
-        price * (1 + target_pct)
-        if side == "BUY"
+        price * (1 + target_pct) if side == "BUY"
         else price * (1 - target_pct)
     )
 
@@ -896,10 +853,8 @@ def close_position(symbol, price, reason):
     gross = calculate_gross(p, price)
 
     exit_fee = (
-        price
-        * p["quantity"]
-        * p.get("contract_size", 1.0)
-        * FEE_RATE
+        price * p["quantity"]
+        * p.get("contract_size", 1.0) * FEE_RATE
     )
 
     entry_fee = float(p.get("entry_fee", 0.0))
@@ -938,28 +893,20 @@ def close_position(symbol, price, reason):
 def manage_positions(exchange):
     for symbol in list(positions):
         p = positions.get(symbol)
-
         if not p:
             continue
 
         try:
             q = get_quote(exchange, symbol)
-
             if not q:
                 continue
 
-            price = (
-                q["bid"]
-                if p["side"] == "BUY"
-                else q["ask"]
-            )
-
+            price = q["bid"] if p["side"] == "BUY" else q["ask"]
             entry = float(p["entry"])
 
             if p["side"] == "BUY":
                 p["best_price"] = max(
-                    float(p.get("best_price", entry)),
-                    price
+                    float(p.get("best_price", entry)), price
                 )
 
                 if (
@@ -972,8 +919,7 @@ def manage_positions(exchange):
                 if p.get("trailing_active"):
                     p["stop"] = max(
                         float(p["stop"]),
-                        float(p["best_price"])
-                        * (1 - TRAILING_DISTANCE_PCT)
+                        float(p["best_price"]) * (1 - TRAILING_DISTANCE_PCT)
                     )
 
                 if price <= float(p["stop"]):
@@ -983,8 +929,7 @@ def manage_positions(exchange):
 
             else:
                 p["best_price"] = min(
-                    float(p.get("best_price", entry)),
-                    price
+                    float(p.get("best_price", entry)), price
                 )
 
                 if (
@@ -997,8 +942,7 @@ def manage_positions(exchange):
                 if p.get("trailing_active"):
                     p["stop"] = min(
                         float(p["stop"]),
-                        float(p["best_price"])
-                        * (1 + TRAILING_DISTANCE_PCT)
+                        float(p["best_price"]) * (1 + TRAILING_DISTANCE_PCT)
                     )
 
                 if price >= float(p["stop"]):
@@ -1008,6 +952,16 @@ def manage_positions(exchange):
 
         except Exception as e:
             logging.warning("EROARE POZITIE %s | %s", symbol, e)
+
+
+def maybe_manage_positions(exchange, force=False):
+    global last_manage
+
+    current = time.monotonic()
+
+    if force or current - last_manage >= MANAGE_INTERVAL:
+        manage_positions(exchange)
+        last_manage = time.monotonic()
 
 
 # ============================================================
@@ -1020,11 +974,9 @@ def report(exchange):
     for symbol, p in list(positions.items()):
         try:
             q = get_quote(exchange, symbol)
-
             if q:
                 px = q["bid"] if p["side"] == "BUY" else q["ask"]
                 unrealized += calculate_unrealized(p, px)
-
         except Exception:
             pass
 
@@ -1046,8 +998,7 @@ def report(exchange):
     ))
 
     profit_factor = (
-        gross_wins / gross_losses
-        if gross_losses > 0
+        gross_wins / gross_losses if gross_losses > 0
         else (float("inf") if gross_wins > 0 else 0.0)
     )
 
@@ -1056,12 +1007,15 @@ def report(exchange):
         if trades else 0.0
     )
 
-    logging.info("========== RAPORT V28 ==========")
+    logging.info("========== RAPORT V29 ==========")
     logging.info("SOLD DISPONIBIL: %.6f USD", balance)
     logging.info("PROFIT REALIZAT NET: %+.6f USD", realized_net)
     logging.info("PROFIT NEREALIZAT NET: %+.6f USD", unrealized)
     logging.info("EQUITY VIRTUALA: %.6f USD", equity)
-    logging.info("PROFIT TOTAL NET: %+.6f USD", equity - initial_balance_loaded)
+    logging.info(
+        "PROFIT TOTAL NET: %+.6f USD",
+        equity - initial_balance_loaded
+    )
     logging.info("POZITII: %s / %s", len(positions), MAX_POSITIONS)
     logging.info("EXPUNERE: %.6f USD", total_open_notional())
 
@@ -1108,7 +1062,6 @@ def get_all_futures_instruments(exchange):
                 continue
 
             expiry = market.get("expiry")
-
             if expiry and expiry <= now_ms:
                 continue
 
@@ -1136,35 +1089,23 @@ def get_all_futures_instruments(exchange):
 # ============================================================
 
 def fast_scan(exchange, symbols):
-    """
-    PASUL 1:
-    O singura cerere OHLCV 5m pentru fiecare contract.
-
-    PASUL 2:
-    Selecteaza doar cei mai buni candidati.
-
-    PASUL 3:
-    Analiza aprofundata pe 5m, 15m, 1h,
-    orderbook si funding doar pentru candidati.
-    """
-
     started = time.monotonic()
     quick_results = []
     failed = 0
 
-    logging.info("========== FAST SCAN V28 ==========")
+    logging.info("========== FAST SCAN V29 ==========")
 
     for index, symbol in enumerate(symbols, 1):
         try:
+            maybe_manage_positions(exchange)
+
             candles = exchange.fetch_ohlcv(
                 symbol,
                 timeframe="5m",
                 limit=OHLCV_LIMIT
             )
 
-            data = build_timeframe_data(
-                exchange, "5m", candles
-            )
+            data = build_timeframe_data(exchange, "5m", candles)
 
             if not data:
                 failed += 1
@@ -1192,12 +1133,9 @@ def fast_scan(exchange, symbols):
                 symbol, str(e)[:180]
             )
 
-    quick_results.sort(
-        key=lambda x: x["score"],
-        reverse=True
-    )
+    quick_results.sort(key=lambda x: x["score"], reverse=True)
 
-    # Pozitiile deja deschise au prioritate.
+    # Pozitiile existente au prioritate pentru analiza profunda.
     selected = []
     selected_symbols = set()
 
@@ -1224,15 +1162,15 @@ def fast_scan(exchange, symbols):
     logging.info(
         "FAST SCAN TERMINAT | CONTRACTE: %s | DATE LIPSA: %s | "
         "CANDIDATI PROFUNZI: %s | DURATA: %.1f SEC",
-        len(symbols),
-        failed,
-        len(selected),
+        len(symbols), failed, len(selected),
         time.monotonic() - started
     )
 
     opportunities = []
 
     for index, item in enumerate(selected, 1):
+        maybe_manage_positions(exchange)
+
         symbol = item["symbol"]
 
         try:
@@ -1243,10 +1181,7 @@ def fast_scan(exchange, symbols):
             )
 
             if not d:
-                logging.info(
-                    "DEEP %s | DATE INSUFICIENTE",
-                    symbol
-                )
+                logging.info("DEEP %s | DATE INSUFICIENTE", symbol)
                 continue
 
             five = d["tf"]["5m"]
@@ -1261,11 +1196,8 @@ def fast_scan(exchange, symbols):
                 "DEEP %s/%s | %s | %s | SCOR %s/100 | "
                 "RSI %.2f | VOLUM %s | ATR %.3f%% | "
                 "OB %s | FUNDING %s | %s",
-                index, len(selected),
-                symbol,
-                d["signal"],
-                d["score"],
-                five["rsi"],
+                index, len(selected), symbol,
+                d["signal"], d["score"], five["rsi"],
                 volume_text,
                 (five["atr_pct"] or 0.0) * 100,
                 fmt(d["imbalance"]) if d["imbalance"] is not None else "N/A",
@@ -1274,9 +1206,7 @@ def fast_scan(exchange, symbols):
             )
 
             if d["signal"] in ("BUY", "SELL"):
-                opportunities.append(
-                    (d["score"], symbol, d)
-                )
+                opportunities.append((d["score"], symbol, d))
 
         except Exception as e:
             logging.warning(
@@ -1284,15 +1214,13 @@ def fast_scan(exchange, symbols):
                 symbol, type(e).__name__, e
             )
 
-    opportunities.sort(
-        key=lambda x: x[0],
-        reverse=True
-    )
+    opportunities.sort(key=lambda x: x[0], reverse=True)
 
     for score, symbol, d in opportunities:
+        maybe_manage_positions(exchange)
+
         try:
             q = get_quote(exchange, symbol)
-
             if not q:
                 continue
 
@@ -1306,15 +1234,8 @@ def fast_scan(exchange, symbols):
                 p = positions[symbol]
 
                 if d["signal"] != p["side"]:
-                    px = (
-                        q["bid"]
-                        if p["side"] == "BUY"
-                        else q["ask"]
-                    )
-
-                    close_position(
-                        symbol, px, "SEMNAL INVERS"
-                    )
+                    px = q["bid"] if p["side"] == "BUY" else q["ask"]
+                    close_position(symbol, px, "SEMNAL INVERS")
 
             elif len(positions) < MAX_POSITIONS:
                 open_position(
@@ -1332,8 +1253,10 @@ def fast_scan(exchange, symbols):
                 symbol, e
             )
 
+    maybe_manage_positions(exchange, force=True)
+
     logging.info(
-        "SCANARE COMPLETA V28 | DURATA TOTALA: %.1f SECUNDE",
+        "SCANARE COMPLETA V29 | DURATA TOTALA: %.1f SECUNDE",
         time.monotonic() - started
     )
 
@@ -1343,11 +1266,7 @@ def fast_scan(exchange, symbols):
 # ============================================================
 
 def main():
-    logging.info(
-        "========== MEME HUNTER AI %s ==========",
-        VERSION
-    )
-
+    logging.info("========== MEME HUNTER AI %s ==========", VERSION)
     logging.info(
         "KRAKEN FUTURES | PAPER ONLY | ORDINE REALE: DEZACTIVATE"
     )
@@ -1355,13 +1274,13 @@ def main():
     logging.info(
         "UNIVERS: TOATE CONTRACTELE | MAX POSITIONS: %s | "
         "DEEP ANALYSIS: %s | SCAN INTERVAL: %ss",
-        MAX_POSITIONS,
-        MAX_DEEP_ANALYSIS,
-        SCAN_INTERVAL
+        MAX_POSITIONS, MAX_DEEP_ANALYSIS, SCAN_INTERVAL
     )
 
     logging.info(
-        "STRATEGIE: FAST 5m -> DEEP 5m/15m/1h"
+        "STRATEGIE: FAST 5m -> DEEP 5m/15m/1h | "
+        "ATR MIN %.3f%% | ATR MAX %.2f%%",
+        MIN_ATR_PCT * 100, MAX_ATR_PCT * 100
     )
 
     key = os.getenv("KRAKEN_API_KEY")
@@ -1397,12 +1316,12 @@ def main():
 
         last_scan = 0.0
         last_report = 0.0
+
+        global last_manage
         last_manage = time.monotonic()
 
         while True:
-            if time.monotonic() - last_manage >= MANAGE_INTERVAL:
-                manage_positions(exchange)
-                last_manage = time.monotonic()
+            maybe_manage_positions(exchange)
 
             current = time.monotonic()
 
